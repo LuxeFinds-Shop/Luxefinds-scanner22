@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Barcode Scanner</title>
+
+  <!-- PWA Basics -->
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="data:application/manifest+json,{
+    \"name\": \"Barcode Scanner\",
+    \"short_name\": \"Scanner\",
+    \"start_url\": \".\",
+    \"display\": \"standalone\",
+    \"background_color\": \"#000000\",
+    \"theme_color\": \"#000000\"
+  }">
+
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      background: black;
+      height: 100vh;
+      overflow: hidden;
+      font-family: system-ui, sans-serif;
+      color: white;
+      touch-action: manipulation;
+    }
+    #reader { width: 100%; height: 100%; }
+    #overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(0,0,0,0.55);
+      pointer-events: none;
+      z-index: 2;
+    }
+    #viewfinder {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 90vw;
+      max-width: 500px;
+      aspect-ratio: 4 / 2.5;
+      border: 4px solid #00ff9d;
+      border-radius: 20px;
+      box-shadow: 0 0 0 9999px rgba(0,0,0,0.65);
+      pointer-events: none;
+      z-index: 3;
+    }
+    #status {
+      position: fixed;
+      top: 40px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0,0,0,0.7);
+      backdrop-filter: blur(10px);
+      padding: 12px 28px;
+      border-radius: 50px;
+      font-size: 1.1rem;
+      z-index: 10;
+    }
+    #result {
+      position: fixed;
+      bottom: 140px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0,255,100,0.25);
+      color: #00ff64;
+      padding: 20px 40px;
+      border-radius: 20px;
+      font-size: 2rem;
+      font-weight: bold;
+      z-index: 10;
+      opacity: 0;
+      transition: opacity 0.5s;
+      pointer-events: none;
+    }
+    #result.show { opacity: 1; }
+    #choice {
+      position: fixed;
+      bottom: 40px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0,0,0,0.8);
+      backdrop-filter: blur(12px);
+      padding: 20px 40px;
+      border-radius: 24px;
+      font-size: 1.3rem;
+      z-index: 15;
+      display: none;
+      text-align: center;
+    }
+    #choice button {
+      margin: 12px 20px;
+      padding: 14px 36px;
+      font-size: 1.2rem;
+      border: none;
+      border-radius: 50px;
+      cursor: pointer;
+    }
+    #choice .yes { background: #00ff9d; color: black; }
+    #choice .no  { background: #ff4d4d; color: white; }
+  </style>
+</head>
+<body>
+
+  <div id="reader"></div>
+  <div id="overlay"></div>
+  <div id="viewfinder"></div>
+
+  <div id="status">Scan läuft – Barcode zentrieren</div>
+  <div id="result">Scan erfolgreich</div>
+
+  <div id="choice">
+    <div>Weiter scannen?</div>
+    <button class="yes" onclick="continueScan()">Ja</button>
+    <button class="no" onclick="stopScan()">Stoppen</button>
+  </div>
+
+  <!-- Beep -->
+  <audio id="beep" preload="auto">
+    <source src="https://cdn.pixabay.com/audio/2022/03/24/audio_8d7b0d4d0a.mp3" type="audio/mpeg">
+  </audio>
+
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <script>
+    const html5QrCode = new Html5Qrcode("reader");
+    const beep = document.getElementById("beep");
+    const status = document.getElementById("status");
+    const result = document.getElementById("result");
+    const choice = document.getElementById("choice");
+    let scanning = false;
+    let lastScanned = null;
+
+    const WEBHOOK = "https://discord.com/api/webhooks/1470520011096592415/QSAAy7JK_v83ymk8KlY2p8F5pjgnnSo5EQCFGv209KZN4sQNRqkRL-H6VzimoXfgMG_5";
+
+    async function sendToDiscord(code) {
+      fetch(WEBHOOK, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          content: `**Robin – Neuer Verkauf:** \`${code}\` um ${new Date().toLocaleString('de-DE')} (Affiliate-Scan)`
+        })
+      }).catch(() => {});
+    }
+
+    function showChoice() {
+      choice.style.display = "block";
+      scanning = false;
+      html5QrCode.pause(); // Scan pausieren, bis Entscheidung
+    }
+
+    function continueScan() {
+      choice.style.display = "none";
+      scanning = true;
+      html5QrCode.resume();
+      status.textContent = "Scan läuft...";
+    }
+
+    function stopScan() {
+      choice.style.display = "none";
+      html5QrCode.stop().then(() => {
+        scanning = false;
+        status.textContent = "Scanner gestoppt";
+      });
+    }
+
+    function onScanSuccess(decodedText) {
+      if (decodedText === lastScanned) return; // Verhindert Mehrfach-Scan desselben Codes
+
+      lastScanned = decodedText;
+      result.classList.add("show");
+      beep.currentTime = 0;
+      beep.play().catch(() => {});
+
+      // Vibration (200ms)
+      if (navigator.vibrate) navigator.vibrate(200);
+
+      sendToDiscord(decodedText);
+
+      setTimeout(() => result.classList.remove("show"), 2500);
+
+      showChoice(); // Frage nach weiter oder stoppen
+    }
+
+    const config = {
+      fps: 15,
+      qrbox: { width: 500, height: 300 },   // Viel größer → weniger nah ran müssen
+      aspectRatio: 1.0,
+      showTorchButtonIfSupported: true,
+      formatsToSupport: [
+        Html5QrcodeSupportedFormats.EAN_13,
+        Html5QrcodeSupportedFormats.EAN_8,
+        Html5QrcodeSupportedFormats.UPC_A,
+        Html5QrcodeSupportedFormats.UPC_E
+      ]
+    };
+
+    html5QrCode.start(
+      { facingMode: "environment" },
+      config,
+      onScanSuccess,
+      () => {}
+    ).then(() => {
+      scanning = true;
+      status.textContent = "Scan läuft – Barcode zentrieren";
+    }).catch(err => {
+      status.textContent = "Fehler: " + err.message;
+    });
+  </script>
+</body>
+</html>
